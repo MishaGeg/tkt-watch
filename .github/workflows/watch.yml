@@ -11,10 +11,6 @@ on:
         description: "Override seats, Section|Row|seats"
         type: string
         default: ""
-      test:
-        description: "Test run: hold for real, message only the alert chat, ignore the performer, keep state unchanged"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -39,18 +35,18 @@ jobs:
       - name: Check shows and seats
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ inputs.test && secrets.TELEGRAM_ALERT_CHAT_ID || secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           TARGET_SEATS: ${{ inputs.target_seats || secrets.TARGET_SEATS }}
           WATCH_URL: ${{ secrets.WATCH_URL }}
           TELEGRAM_MESSAGE: ${{ secrets.TELEGRAM_MESSAGE }}
-          PERFORMER: ${{ !inputs.test && secrets.PERFORMER || '' }}
+          PERFORMER: ${{ secrets.PERFORMER }}
           API_KEY: ${{ secrets.API_KEY }}
         run: python watch.py
 
       - name: Save state
-        if: always() && !inputs.dry_run && !inputs.test
+        if: always() && !inputs.dry_run
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
