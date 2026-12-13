@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from api import checkout_link, choose_seat, list_shows, seat_map, show_details
+from api import KeyRejected, api_key, checkout_link, choose_seat, find_key, list_shows, seat_map, show_details, use_key
 from seats import map_seats
 from telegram import load_env, send_message
 
@@ -159,6 +159,8 @@ def hold_seats(show, event, wanted, state, messages, now):
             break
         try:
             answer = choose_seat(seat)
+        except KeyRejected:
+            raise
         except Exception as error:
             print(f"Hold request failed: {type(error).__name__}")
             continue
@@ -207,12 +209,33 @@ def run(state, watch_url, targets, performers, messages, dry_run, now, first_run
             continue
         try:
             check_seats(show, state, targets, performers, messages, dry_run, now)
+        except KeyRejected:
+            raise
         except Exception as error:
             print(f"{show['id']}: seat check failed: {type(error).__name__}")
             errors.append(f"{show['id']} {type(error).__name__}: {str(error)[:200]}")
     if errors:
         return f"Seat check failed for {errors}"
     return None
+
+
+def fetch_new_key():
+    try:
+        return find_key()
+    except Exception as error:
+        raise RuntimeError(
+            f"The API key was rejected and the new one could not be fetched ({type(error).__name__}: {str(error)[:100]}). "
+            "On the home PC run: python api.py"
+        ) from None
+
+
+def check_key_source():
+    try:
+        key = find_key()
+    except Exception as error:
+        print(f"Key check: the key source could not be read ({type(error).__name__}: {str(error)[:100]})")
+        return
+    print("Key check: the key source is readable, key " + ("unchanged" if key == api_key() else "CHANGED"))
 
 
 def main():
@@ -236,9 +259,21 @@ def main():
     if not last_beat or now.date() - datetime.fromisoformat(last_beat).date() >= timedelta(days=7):
         state["heartbeat"] = now.date().isoformat()
 
+    if state.get("api_key"):
+        use_key(state["api_key"])
+
     problem = None
     try:
-        problem = run(state, watch_url, targets, performers, messages, dry_run, now, first_run)
+        try:
+            problem = run(state, watch_url, targets, performers, messages, dry_run, now, first_run)
+        except KeyRejected:
+            print("The API key was rejected, fetching the current one")
+            use_key(fetch_new_key())
+            if not dry_run:
+                state["api_key"] = api_key()
+            problem = run(state, watch_url, targets, performers, messages, dry_run, now, first_run)
+        if dry_run:
+            check_key_source()
     except Exception as error:
         problem = f"{type(error).__name__}: {str(error)[:300]}"
     finally:
