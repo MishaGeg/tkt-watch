@@ -42,7 +42,6 @@ jobs:
           WATCH_URL: ${{ secrets.WATCH_URL }}
           TELEGRAM_MESSAGE: ${{ secrets.TELEGRAM_MESSAGE }}
           PERFORMER: ${{ secrets.PERFORMER }}
-          TELEGRAM_NEW_SHOW_MESSAGE: ${{ secrets.TELEGRAM_NEW_SHOW_MESSAGE }}
           API_KEY: ${{ secrets.API_KEY }}
         run: python watch.py
 
