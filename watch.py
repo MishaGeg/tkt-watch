@@ -3,13 +3,11 @@ import json
 import os
 import re
 import sys
-from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
-
-from seats import NEXT_DATE, STOP, scan_and_hold
+from api import checkout_link, choose_seat, list_shows, seat_map, show_details
+from seats import map_seats
 from telegram import load_env, send_message
 
 STATE_FILE = Path(__file__).resolve().parent / "state.json"
@@ -47,42 +45,6 @@ def parse_targets(text):
     return targets
 
 
-def scrape_shows(browser, watch_url):
-    page = browser.new_page(locale="ka-GE")
-    try:
-        response = page.goto(watch_url, wait_until="domcontentloaded", timeout=90000)
-        print(f"Watched page answered HTTP {response.status if response else '?'}")
-        try:
-            page.locator("a[href*='/show/'], a[href*='/event/']").first.wait_for(timeout=60000)
-        except Exception:
-            print("No show links appeared on the watched page")
-            raise
-        page.wait_for_timeout(3000)
-        for _ in range(5):
-            page.mouse.wheel(0, 4000)
-            page.wait_for_timeout(1000)
-        anchors = page.eval_on_selector_all(
-            "a[href*='/show/'], a[href*='/event/']",
-            "els => els.map(e => ({href: e.getAttribute('href'), text: e.innerText.trim()}))",
-        )
-    finally:
-        page.close()
-
-    shows = {}
-    for a in anchors:
-        m = re.search(r"/(show|event)/(\d+)(/[^?#]*)?", a.get("href") or "")
-        if not m:
-            continue
-        show_id = f"{m.group(1)}:{m.group(2)}"
-        show = shows.setdefault(
-            show_id,
-            {"id": show_id, "url": site_root(watch_url) + m.group(0), "title": "", "dates": ""},
-        )
-        if not show["title"] and a.get("text"):
-            show["title"], show["dates"] = parse_card_text(a["text"])
-    return list(shows.values())
-
-
 def parse_performers(text):
     keys = []
     for name in text.split(","):
@@ -103,23 +65,6 @@ def mentions_performer(markup, performers):
     return any(key in text for key in performers)
 
 
-def site_root(url):
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
-
-
-def parse_card_text(text):
-    head = [line.strip() for line in text.split("\n\n")[0].splitlines() if line.strip()]
-    if not head:
-        return "", ""
-    title_index = len(head) - 1
-    if "₾" in head[title_index] and title_index > 0:
-        title_index -= 1
-    title = head[title_index]
-    date_parts = [x for x in head[:title_index] if x != "გაყიდულია"]
-    return title, " ".join(date_parts)
-
-
 def load_state():
     if not STATE_FILE.exists():
         return None
@@ -135,7 +80,7 @@ def wanted_free_seats(event, target):
     by_number = {
         s["seat"]: s
         for s in event["seats"] or []
-        if s["section"] == section and s["row"] == row and s["circle"]
+        if s["section"] == section and s["row"] == row
     }
     return [by_number[n] for n in numbers if n in by_number and by_number[n]["free"]]
 
@@ -182,34 +127,52 @@ def starts_too_soon(event, now):
     return start - now < timedelta(hours=MIN_HOURS_BEFORE_START)
 
 
-def check_seats(browser, show, state, targets, performers, messages, dry_run, now):
-    def decide(event, seats):
+def check_seats(show, state, targets, performers, messages, dry_run, now):
+    show_data = show_details(show["number"])
+    if performers:
+        check_unclear_performer(show, show_data, performers, state, dry_run)
+    for event in sorted(show_data.get("events", []), key=lambda e: e.get("date", "")):
         label = f"{show['id']} {event['date']}"
         if starts_too_soon(event, now):
             print(f"{label}: starts within {MIN_HOURS_BEFORE_START} hours or already started, skipping")
-            return NEXT_DATE
+            continue
         if performers and not mentions_performer(event.get("description"), performers):
             print(f"{label}: performer not listed for this date")
-            return NEXT_DATE
-        target, wanted = first_free_group({"seats": seats}, targets)
+            continue
+        target, wanted = first_free_group({"seats": map_seats(event, seat_map(event["mapId"]))}, targets)
         if not wanted:
             print(f"{label}: no wanted seats free")
-            return NEXT_DATE
+            continue
         print(f"{label}: {len(wanted)} wanted seats free")
         if dry_run:
             print("DRY_RUN: seats not held")
-            return STOP
-        return wanted
+            return
+        if hold_seats(show, event, wanted, state, messages, now):
+            return
 
-    result, show_data = scan_and_hold(browser, show["url"], decide, SEATS_TO_HOLD)
-    if performers and show_data:
-        check_unclear_performer(show, show_data, performers, state, dry_run)
-    if not result:
-        return
-    state["held"][show["id"]] = {"event_id": result["event_id"], "at": now.isoformat()}
+
+def hold_seats(show, event, wanted, state, messages, now):
+    order_key = None
+    held = 0
+    for seat in wanted:
+        if held >= SEATS_TO_HOLD:
+            break
+        try:
+            answer = choose_seat(seat)
+        except Exception as error:
+            print(f"Hold request failed: {type(error).__name__}")
+            continue
+        if answer.get("success") and answer.get("orderKey"):
+            order_key = answer["orderKey"]
+            held += 1
+    if not order_key:
+        print("Hold failed: the seats were taken before the bot could hold them, trying the next date")
+        return False
+    state["held"][show["id"]] = {"event_id": event["id"], "at": now.isoformat()}
     until = datetime.now(TBILISI) + timedelta(minutes=HOLD_MINUTES)
-    text = messages["seats"].format(name=show["title"], link=result["url"], until=f"{until:%H:%M}")
-    notify(text, dry_run)
+    text = messages["seats"].format(name=show["title"], link=checkout_link(order_key), until=f"{until:%H:%M}")
+    notify(text, False)
+    return True
 
 
 def check_unclear_performer(show, show_data, performers, state, dry_run):
@@ -227,33 +190,26 @@ def check_unclear_performer(show, show_data, performers, state, dry_run):
 
 def run(state, watch_url, targets, performers, messages, dry_run, now, first_run):
     errors = []
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+    shows = list_shows()
+    print(f"Found {len(shows)} shows on the watched page")
+    if not shows:
+        return "The API listed no shows for the watched page, the category may be empty or the API changed"
+
+    new_shows = [s for s in shows if s["id"] not in state["shows"]]
+    if new_shows and not first_run:
+        for s in new_shows:
+            notify(messages["new_show"].format(name=s["title"], link=s["url"]), dry_run)
+    state["shows"] = sorted(set(state["shows"]) | {s["id"] for s in new_shows})
+
+    for show in shows:
+        if show["id"] in state["held"]:
+            print(f"{show['id']}: a seat link was already sent for this show, skipping")
+            continue
         try:
-            shows = scrape_shows(browser, watch_url)
-            print(f"Found {len(shows)} shows on the watched page")
-            if not shows:
-                return "No shows found on the watched page, the page layout may have changed"
-
-            new_shows = [s for s in shows if s["id"] not in state["shows"]]
-            if new_shows and not first_run:
-                for s in new_shows:
-                    notify(messages["new_show"].format(name=s["title"], link=s["url"]), dry_run)
-            state["shows"] = sorted(set(state["shows"]) | {s["id"] for s in new_shows})
-
-            for show in shows:
-                if show["id"] in state["held"]:
-                    print(f"{show['id']}: a seat link was already sent for this show, skipping")
-                    continue
-                if not show["id"].startswith("show:"):
-                    continue
-                try:
-                    check_seats(browser, show, state, targets, performers, messages, dry_run, now)
-                except Exception as error:
-                    print(f"{show['id']}: seat check failed: {type(error).__name__}")
-                    errors.append(f"{show['id']} {type(error).__name__}: {str(error)[:200]}")
-        finally:
-            browser.close()
+            check_seats(show, state, targets, performers, messages, dry_run, now)
+        except Exception as error:
+            print(f"{show['id']}: seat check failed: {type(error).__name__}")
+            errors.append(f"{show['id']} {type(error).__name__}: {str(error)[:200]}")
     if errors:
         return f"Seat check failed for {errors}"
     return None
@@ -264,6 +220,7 @@ def main():
     load_env()
     dry_run = os.environ.get("DRY_RUN") == "1"
     watch_url = setting("WATCH_URL")
+    setting("API_KEY")
     targets = parse_targets(setting("TARGET_SEATS"))
     performers = parse_performers(os.environ.get("PERFORMER", ""))
     messages = {

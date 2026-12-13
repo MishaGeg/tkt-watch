@@ -31,12 +31,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          python -m playwright install --with-deps chromium
 
       - name: Check shows and seats
         env:
@@ -49,6 +43,7 @@ jobs:
           TELEGRAM_MESSAGE: ${{ secrets.TELEGRAM_MESSAGE }}
           PERFORMER: ${{ secrets.PERFORMER }}
           TELEGRAM_NEW_SHOW_MESSAGE: ${{ secrets.TELEGRAM_NEW_SHOW_MESSAGE }}
+          API_KEY: ${{ secrets.API_KEY }}
         run: python watch.py
 
       - name: Save state
