@@ -1,0 +1,66 @@
+name: watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Do not hold seats or send messages"
+        type: boolean
+        default: false
+      target_seats:
+        description: "Override seats, Section|Row|seats"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Check shows and seats
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          TARGET_SEATS: ${{ inputs.target_seats || secrets.TARGET_SEATS }}
+          WATCH_URL: ${{ secrets.WATCH_URL }}
+          TELEGRAM_MESSAGE: ${{ secrets.TELEGRAM_MESSAGE }}
+          PERFORMER: ${{ secrets.PERFORMER }}
+          TELEGRAM_NEW_SHOW_MESSAGE: ${{ secrets.TELEGRAM_NEW_SHOW_MESSAGE }}
+        run: python watch.py
+
+      - name: Save state
+        if: always() && !inputs.dry_run
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Update watcher state"
+          for attempt in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 5
+          done
+          exit 1
