@@ -127,16 +127,33 @@ def starts_too_soon(event, now):
     return start - now < timedelta(hours=MIN_HOURS_BEFORE_START)
 
 
+def sorted_events(show_data):
+    return sorted(show_data.get("events", []), key=lambda e: e.get("date", ""))
+
+
+def performer_dates(show_data, performers):
+    return [e for e in sorted_events(show_data) if mentions_performer(e.get("description"), performers)]
+
+
+def short_date(event):
+    return f"{datetime.fromisoformat(event['date']):%d.%m %H:%M}"
+
+
 def check_seats(show, state, targets, performers, messages, dry_run, now):
     show_data = show_details(show["number"])
+    cast_unknown = bool(performers) and not performer_dates(show_data, performers)
     if performers:
         check_unclear_performer(show, show_data, performers, state, dry_run)
-    for event in sorted(show_data.get("events", []), key=lambda e: e.get("date", "")):
+    if cast_unknown and show["id"] in state.setdefault("cast_unknown", []):
+        print(f"{show['id']}: cast unknown, free seats were already reported, skipping")
+        return
+    free_dates = []
+    for event in sorted_events(show_data):
         label = f"{show['id']} {event['date']}"
         if starts_too_soon(event, now):
             print(f"{label}: starts within {MIN_HOURS_BEFORE_START} hours or already started, skipping")
             continue
-        if performers and not mentions_performer(event.get("description"), performers):
+        if performers and not cast_unknown and not mentions_performer(event.get("description"), performers):
             print(f"{label}: performer not listed for this date")
             continue
         target, wanted = first_free_group({"seats": map_seats(event, seat_map(event["mapId"]))}, targets)
@@ -144,11 +161,29 @@ def check_seats(show, state, targets, performers, messages, dry_run, now):
             print(f"{label}: no wanted seats free")
             continue
         print(f"{label}: {len(wanted)} wanted seats free")
+        if cast_unknown:
+            free_dates.append(event)
+            continue
         if dry_run:
             print("DRY_RUN: seats not held")
             return
         if hold_seats(show, event, wanted, state, messages, now):
             return
+    if free_dates:
+        report_cast_unknown(show, free_dates, state, dry_run)
+
+
+def report_cast_unknown(show, free_dates, state, dry_run):
+    print(f"{show['id']}: cast unknown, reporting free seats instead of holding")
+    dates = ", ".join(short_date(e) for e in free_dates)
+    text = (
+        f"{show['title']}: სასურველი ადგილები თავისუფალია ({dates}). "
+        "შემსრულებლების სია საიტზე არ არის გამოქვეყნებული, ამიტომ ბოტმა ადგილი არ დაჯავშნა. შეამოწმე ხელით:\n"
+        f"{show['url']}"
+    )
+    notify(text, dry_run)
+    notify(text, dry_run, alert=True)
+    state["cast_unknown"].append(show["id"])
 
 
 def hold_seats(show, event, wanted, state, messages, now):
@@ -190,6 +225,17 @@ def check_unclear_performer(show, show_data, performers, state, dry_run):
         )
 
 
+def performer_note(show, performers):
+    try:
+        found = performer_dates(show_details(show["number"]), performers)
+    except Exception as error:
+        print(f"{show['id']}: could not read the show details for the new show message: {type(error).__name__}")
+        return "შემსრულებლის შემოწმება ვერ მოხერხდა"
+    if found:
+        return "შემსრულებელი მოიძებნა: " + ", ".join(short_date(e) for e in found)
+    return "შემსრულებლების სია საიტზე არ არის გამოქვეყნებული"
+
+
 def run(state, watch_url, targets, performers, messages, dry_run, now, first_run):
     errors = []
     shows = list_shows()
@@ -200,7 +246,10 @@ def run(state, watch_url, targets, performers, messages, dry_run, now, first_run
     new_shows = [s for s in shows if s["id"] not in state["shows"]]
     if new_shows and not first_run:
         for s in new_shows:
-            notify(messages["new_show"].format(name=s["title"], link=s["url"]), dry_run)
+            text = messages["new_show"].format(name=s["title"], link=s["url"])
+            if performers:
+                text += "\n\n" + performer_note(s, performers)
+            notify(text, dry_run)
     state["shows"] = sorted(set(state["shows"]) | {s["id"] for s in new_shows})
 
     for show in shows:
