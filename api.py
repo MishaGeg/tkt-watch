@@ -67,7 +67,7 @@ def read_body(response):
 
 def call(request):
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(read_body(response))
     except urllib.error.HTTPError as error:
         try:
