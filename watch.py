@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from api import KeyRejected, api_key, checkout_link, choose_seat, find_key, list_shows, seat_map, show_details, use_key
+from seatlog import record_counts
 from seats import map_seats
 from telegram import load_env, send_message
 
@@ -310,6 +311,12 @@ def main():
         report_health(state, problem, dry_run)
         if not dry_run:
             save_state(state)
+    if not dry_run:
+        try:
+            record_counts(state, targets, now, TBILISI)
+        except Exception as error:
+            print(f"Counts: not recorded this time ({type(error).__name__})")
+        save_state(state)
     if problem:
         print("Run failed, details go to the alert chat after 3 failures in a row")
         sys.exit(1)
