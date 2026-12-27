@@ -313,10 +313,9 @@ def main():
             save_state(state)
     if not dry_run:
         try:
-            record_counts(state, targets, now, TBILISI)
+            record_counts(targets, now, TBILISI)
         except Exception as error:
             print(f"Counts: not recorded this time ({type(error).__name__})")
-        save_state(state)
     if problem:
         print("Run failed, details go to the alert chat after 3 failures in a row")
         sys.exit(1)
